@@ -221,6 +221,19 @@ test('a to-do handed to an agent: marked with its task, the prompt says how to t
   assert.deepEqual(openTodosOf([ev]), [{ i: 0, text: 'x', agentTask: 'abcd1234' }]);
 });
 
+test('two tabs handing off the same to-do after its old chat was archived start only one new chat', async () => {
+  const old = store.createTask({ prompt: 'Draft the release notes', cwd: dir, model: 'm' });
+  store.updateTask(old.id, { status: 'archived' });
+  const { id } = todos.addTodo(null, { text: old.prompt, agentTask: old.id });
+  const start = () => callApi(LOCAL_CTX, 'POST', '/api/tasks', { todo: { id } });
+  const before = store.listTasks().length;
+  const results = await Promise.all([start(), start()]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  assert.equal(store.listTasks().length, before + 1);
+  const started = results.find((r) => r.status === 200)!.body as { id: string };
+  assert.equal(todos.getTodo(null, id)?.agentTask, started.id);
+});
+
 test('a to-do imported from GitHub goes to the agent with its link, above the notes', async () => {
   const { fromGithub } = await import('./issueimport.ts');
   const { importIssues, listIssues } = await import('./issues.ts');

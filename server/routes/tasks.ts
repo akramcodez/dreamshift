@@ -999,12 +999,16 @@ async function answerProposal(ctx: Ctx, task: Task, card: AskEv, choice: string,
   return { status: 200, body: { ok: true, newTaskId: next.id } };
 }
 
-type TodoSource = { todo: Parameters<typeof todoTaskPrompt>[1]; tick: { path: string; body: string }; from?: Task; link: (taskId: string) => void };
+type TodoSource = { todo: Parameters<typeof todoTaskPrompt>[1]; tick: { path: string; body: string }; from?: Task; hasLiveChat: () => boolean; link: (taskId: string) => void };
 
 /** The to-do a new task does (`todo` on `POST /api/tasks`): an own one (`{ id }`) or one of a done card
  *  (`{ task, index }`, the task's newest done card). `link` marks it with the task that does it. */
 function todoSource(ctx: Ctx, raw: unknown): TodoSource | { error: string } {
   const t = (raw ?? {}) as Record<string, unknown>;
+  const live = (id?: string | null) => {
+    const chat = id && getTask(id);
+    return !!chat && chat.status !== 'archived';
+  };
   if (typeof t.id === 'string') {
     const own = getTodo(ctx.person, t.id);
     if (!own) return { error: 'No such to-do.' };
@@ -1014,6 +1018,7 @@ function todoSource(ctx: Ctx, raw: unknown): TodoSource | { error: string } {
       todo: { text: own.text, url: own.ext?.url, notes: own.notes, due: own.due ?? undefined, key: own.key, after: doneBlockers(own, (id) => { const t = getTask(id); return !!t && can(ctx, t, 'read'); }) },
       tick: { path: `/api/issues/${own.key}`, body: '{"status": "done"}' },
       from: from && can(ctx, from, 'read') ? from : undefined,
+      hasLiveChat: () => live(getTodo(ctx.person, own.id)?.agentTask),
       link: (taskId) => startedByAgent(ctx.person, own.id, taskId),
     };
   }
@@ -1031,6 +1036,7 @@ function todoSource(ctx: Ctx, raw: unknown): TodoSource | { error: string } {
     todo: { text: td.text, due: td.due },
     tick: { path: `/api/tasks/${from.id}/todo`, body: `{"index": ${index}, "done": true}` },
     from,
+    hasLiveChat: () => live(getTask(from.id)?.openTodos?.find((x) => x.i === index)?.agentTask),
     link: (taskId) => patchEvent(from.id, done.id, { todos: done.todos!.map((x, i) => (i === index ? { ...x, agentTask: taskId } : x)) }),
   };
 }
@@ -1271,6 +1277,8 @@ export function register(router: Router) {
           }
           initialBot = bot;
         }
+        // Another handoff can finish during model selection. Keep this check and fromTodo.link in the same turn.
+        if (fromTodo?.hasLiveChat()) return json(res, 409, { error: 'An agent already has this to-do.' });
         const task = createTask({ id: asked, prompt, cwd, provider, model, traits, ...(auto ? { route: { pick: 'pending' as const, ...(ROUTE_MODES.includes(body.routeMode as RouteMode) ? { mode: body.routeMode as RouteMode } : {}) } } : {}), ...(place === AUTO ? {} : { place }), ...(voice && !prompt ? { title: VOICE_TITLE } : {}), ...(fromTodo ? { title: clip(fromTodo.todo.text, 90) } : {}), ...(initialBot ? { title: botTitle(initialBot) } : {}), ...channel, ...taskOrigin });
         if (initialBot) {
           const bot = { ...initialBot, dir: botDirOf(initialBot.name, task.id, botDataDirFor(task)) };
